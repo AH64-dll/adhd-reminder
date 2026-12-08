@@ -1,27 +1,287 @@
 import { Button, LineEdit, CheckBox, SpinBox, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
 
-component Action inherits Rectangle {
+export enum TaskScope {
+    daily,
+    all-time,
+}
+
+export struct TaskItem {
+    id: string,
+    title: string,
+    completed: bool,
+    focused: bool,
+}
+
+component Action inherits FocusScope {
     in property <string> label;
     in property <bool> primary: false;
     callback clicked;
+
     height: 40px;
-    border-radius: 8px;
-    border-width: focus.has-focus ? 2px : 0px;
-    border-color: #244736;
-    forward-focus: focus;
-    background: primary ? (touch.has-hover ? #365c4c : #426d5b) : (touch.has-hover ? #e5e4dc : #eeede6);
-    Text { text: root.label; color: root.primary ? #ffffff : #333c37; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
-    touch := TouchArea { clicked => { focus.focus(); root.clicked(); } }
-    focus := FocusScope {
-        width: 0; // Keyboard focus only; do not intercept pointer clicks above TouchArea.
-        key-pressed(event) => {
-            if event.text == Key.Return || event.text == " " { root.clicked(); return accept; }
-            return reject;
-        }
-    }
+    min-width: label-text.preferred-width + 24px;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.clicked(); }
+
+    key-pressed(event) => {
+        if !event.repeat && (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 8px;
+        border-width: root.has-focus ? 2px : 0px;
+        border-color: #244736;
+        background: root.primary
+            ? (touch.pressed ? #2d4e40 : (touch.has-hover ? #365c4c : #426d5b))
+            : (touch.pressed ? #dcdbd2 : (touch.has-hover ? #e5e4dc : #eeede6));
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            label-text := Text {
+                text: root.label;
+                color: root.primary ? #ffffff : #333c37;
+                font-size: 13px;
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SegmentTab inherits FocusScope {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked;
+    callback switch-other;
+
+    height: 28px;
+    min-width: label-text.preferred-width + 16px;
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-checked: active;
+    accessible-action-default => { root.clicked(); }
+
+    key-pressed(event) => {
+        if !event.repeat && (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        if !event.repeat && (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+            root.switch-other();
+            return accept;
+        }
+        return reject;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 6px;
+        border-width: root.has-focus ? 2px : 0px;
+        border-color: #244736;
+        background: root.active ? #f7f6f0 : (touch.pressed ? #dcdbd2 : (touch.has-hover ? #e5e4dc : transparent));
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            label-text := Text {
+                text: root.label;
+                color: root.active ? #263b30 : #697169;
+                font-size: 13px;
+                font-weight: root.active ? 600 : 400;
+                overflow: elide;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component IconButton inherits FocusScope {
+    in property <string> label;
+    in property <bool> visible-at-rest: true;
+    in property <bool> row-hovered: false;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked;
+
+    width: 24px;
+    height: 24px;
+    opacity: (visible-at-rest || row-hovered || touch.has-hover || root.has-focus) ? 1 : 0;
+
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+
+    key-pressed(event) => {
+        if !event.repeat && (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 6px;
+        border-width: root.has-focus ? 2px : 0px;
+        border-color: #244736;
+        background: touch.pressed ? #dcdbd2 : (touch.has-hover ? #e5e4dc : transparent);
+        @children
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TaskRow inherits Rectangle {
+    in property <TaskItem> task;
+    callback toggled;
+    callback focused;
+    callback deleted;
+
+    private property <bool> row-hovered:
+        row-touch.has-hover || check-touch.has-hover || pin-btn.hovered || del-btn.hovered;
+
+    min-height: 36px;
+    border-radius: 6px;
+    background: row-hovered ? #eeede6 : transparent;
+
+    row-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 8px;
+
+        // Custom calm sage checkbox with vector checkmark (safe under renderer-software)
+        VerticalLayout {
+            alignment: center;
+            check-scope := FocusScope {
+                width: 24px;
+                height: 24px;
+                accessible-role: checkbox;
+                accessible-label: root.task.title;
+                accessible-checked: root.task.completed;
+                accessible-action-default => { root.toggled(); }
+
+                key-pressed(event) => {
+                    if !event.repeat && (event.text == Key.Return || event.text == " ") {
+                        root.toggled();
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    x: 3px;
+                    y: 3px;
+                    border-radius: 4px;
+                    border-width: check-scope.has-focus ? 2px : 1px;
+                    border-color: check-scope.has-focus ? #244736 : (root.task.completed ? #426d5b : #697169);
+                    background: root.task.completed
+                        ? (check-touch.pressed ? #2d4e40 : (check-touch.has-hover ? #365c4c : #426d5b))
+                        : (check-touch.has-hover ? #e5e4dc : #f7f6f0);
+
+                    if root.task.completed : Path {
+                        width: 10px;
+                        height: 8px;
+                        x: 4px;
+                        y: 5px;
+                        stroke: #ffffff;
+                        stroke-width: 1.8px;
+                        commands: "M 0 4 L 3.5 7.5 L 10 0.5";
+                    }
+                }
+                check-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggled(); }
+                }
+            }
+        }
+
+        // Wrapped task title (min-width: 0px keeps trailing buttons aligned on screen)
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.task.title;
+            color: root.task.completed ? #83877d : #333d36;
+            font-size: 14px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+
+        // Right-aligned subtle actions (unpinned dot & delete revealed on hover/focus)
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 4px;
+
+                pin-btn := IconButton {
+                    visible: !root.task.completed;
+                    visible-at-rest: root.task.focused;
+                    row-hovered: root.row-hovered;
+                    label: root.task.focused ? ("Unpin " + root.task.title) : ("Focus on " + root.task.title);
+                    clicked => { root.focused(); }
+
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        x: 8px;
+                        y: 8px;
+                        border-radius: 4px;
+                        background: root.task.focused ? #426d5b : transparent;
+                        border-width: root.task.focused ? 0px : 1px;
+                        border-color: pin-btn.hovered ? #426d5b : #83877d;
+                    }
+                }
+
+                del-btn := IconButton {
+                    visible-at-rest: false;
+                    row-hovered: root.row-hovered;
+                    label: "Delete " + root.task.title;
+                    clicked => { root.deleted(); }
+
+                    Path {
+                        width: 8px;
+                        height: 8px;
+                        x: 8px;
+                        y: 8px;
+                        stroke: del-btn.hovered ? #9b4338 : #83877d;
+                        stroke-width: 1.5px;
+                        commands: "M 0 0 L 8 8 M 8 0 L 0 8";
+                    }
+                }
+            }
+        }
+    }
 }
 
 export component Reminder inherits Window {
@@ -29,20 +289,32 @@ export component Reminder inherits Window {
     always-on-top: true;
     init => { Palette.color-scheme = ColorScheme.light; }
     preferred-width: 420px;
-    preferred-height: settings-open ? 560px : 380px;
+    preferred-height: settings-open ? 560px : ((check-in-mode && has-active-tasks) ? 340px : 460px);
     min-width: 360px;
-    min-height: settings-open ? 560px : (error != "" ? 440px : 380px);
+    min-height: settings-open ? 560px : ((check-in-mode && has-active-tasks) ? (error != "" ? 380px : 340px) : (error != "" ? 480px : 420px));
     background: #f7f6f0;
     default-font-family: "sans-serif";
     default-font-size: 14px;
-    in property <bool> active-goal: false;
-    in property <string> goal;
-    in property <string> prompt: "What are you doing now?";
-    in property <string> subtitle: "One thing is enough. You can change it later.";
+
+    // View & check-in state
+    in property <bool> has-active-tasks: false;
+    in property <bool> check-in-mode: false;
+    in property <string> check-in-task-title;
+    in property <string> check-in-hint;
+    in-out property <TaskScope> active-scope: TaskScope.daily;
+
+    // Task lists
+    in property <[TaskItem]> daily-tasks;
+    in property <[TaskItem]> all-time-tasks;
+    in property <int> daily-remaining: 0;
+    in property <int> all-time-remaining: 0;
+    in property <bool> has-completed-all-time: false;
+    in-out property <string> draft;
+
+    // Status & settings
     in property <string> error;
     in property <string> integration;
     in property <string> timer-description: "A quiet check-in every 20–30 minutes";
-    in-out property <string> draft;
     in-out property <bool> settings-open: false;
     in-out property <bool> random-timing: true;
     in-out property <int> min-minutes: 20;
@@ -51,10 +323,17 @@ export component Reminder inherits Window {
     in-out property <bool> serious: false;
     in property <bool> startup-enabled: false;
     in property <bool> startup-available: false;
-    callback start-goal(string);
+
+    // Callbacks
+    callback add-task(TaskScope, string);
+    callback toggle-task(string);
+    callback delete-task(string);
+    callback focus-task(string);
+    callback clear-completed-all-time;
+    callback scope-changed(TaskScope);
+    callback open-list;
     callback still-working;
-    callback finish-goal;
-    callback cancel-goal;
+    callback finish-check-in;
     callback hide-card;
     callback quit-app;
     callback open-settings;
@@ -63,94 +342,298 @@ export component Reminder inherits Window {
     callback set-startup(bool);
     callback draft-changed(string);
 
-    VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "●"; color: #426d5b; width: 14px; font-size: 12px; vertical-alignment: center; }
-            Text { text: "ONE THING AT A TIME"; color: #697169; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: root.settings-open ? "Back" : "Settings"; clicked => { root.open-settings(); } }
+    // Root FocusScope wraps the entire layout so Escape bubbles up from any focused control.
+    key-handler := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if !event.repeat && event.text == Key.Escape {
+                if root.settings-open {
+                    root.open-settings();
+                } else {
+                    root.hide-card();
+                }
+                return accept;
+            }
+            return reject;
         }
-        if !root.settings-open : VerticalLayout {
-            spacing: 12px;
-            Text { text: root.active-goal ? "Still with this?" : root.prompt; color: #263b30; font-size: 23px; font-weight: 600; wrap: word-wrap; }
-            if root.active-goal : ScrollView {
-                height: 82px;
-                Text { text: root.goal; color: #333d36; font-size: 18px; wrap: word-wrap; }
-            }
-            if !root.active-goal : VerticalLayout {
-                spacing: 12px;
-                Text { text: root.subtitle; color: #72766d; font-size: 13px; wrap: word-wrap; }
-                LineEdit { text <=> root.draft; placeholder-text: "e.g. Write the first paragraph";
-                    accepted => { root.start-goal(self.text); }
-                    edited => { root.draft-changed(self.text); }
-                }
-            }
-            if root.active-goal : HorizontalLayout {
-                spacing: 8px;
-                Action { label: "Still on it"; primary: true; clicked => { root.still-working(); } }
-                Action { label: "Finished"; clicked => { root.finish-goal(); } }
-                Action { label: "Canceled"; clicked => { root.cancel-goal(); } }
-            }
-            if !root.active-goal : Action { label: "Start focusing"; primary: true; clicked => { root.start-goal(root.draft); } }
-            Text { text: root.timer-description; color: #72766d; font-size: 11px; wrap: word-wrap; }
-        }
-        if root.settings-open : VerticalLayout {
-            spacing: 10px;
-            Text { text: "Make it your rhythm"; color: #263b30; font-size: 22px; font-weight: 600; }
-            CheckBox { text: "Random reminder intervals"; checked <=> root.random-timing; }
-            if root.random-timing : VerticalLayout {
-                spacing: 8px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "Earliest (minutes)"; vertical-alignment: center; }
-                    SpinBox { minimum: 1; maximum: 1440; value <=> root.min-minutes; }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "Latest (minutes)"; vertical-alignment: center; }
-                    SpinBox { minimum: 1; maximum: 1440; value <=> root.max-minutes; }
-                }
-            }
-            if !root.random-timing : HorizontalLayout {
-                spacing: 8px;
-                Text { text: "Every"; vertical-alignment: center; }
-                SpinBox { minimum: 1; maximum: 1440; value <=> root.fixed-minutes; }
-                Text { text: "minutes"; vertical-alignment: center; }
-            }
-            CheckBox { text: "Serious mode"; checked <=> root.serious; }
-            Text { text: root.serious ? "Show over full-screen apps whenever possible.\nAlways wait while your device is locked." : "Normal mode waits until full-screen activity ends.\nAlways wait while your device is locked."; color: #72766d; font-size: 12px; wrap: word-wrap; }
-            CheckBox { text: "Start when I log in"; checked: root.startup-enabled; enabled: root.startup-available;
-                toggled => { root.set-startup(self.checked); }
-            }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+
+            // Header
             HorizontalLayout {
                 spacing: 8px;
-                Button { text: "Reset window position"; clicked => { root.reset-position(); } }
-                Button { text: "About"; clicked => { about.show(); } }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: #426d5b;
+                    }
+                }
+                Text { text: "ONE THING AT A TIME"; color: #697169; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: root.settings-open ? "Back" : "Settings"; clicked => { root.open-settings(); } }
             }
-            Text { text: root.integration; color: #72766d; font-size: 11px; wrap: word-wrap; }
-            Action { label: "Save settings"; primary: true; clicked => { root.save-settings(root.random-timing, root.min-minutes, root.max-minutes, root.fixed-minutes, root.serious); } }
-        }
-        if root.error != "" : Text { text: root.error; color: #9b4338; font-size: 12px; wrap: word-wrap; }
-        Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
-            spacing: 12px;
-            Text { text: "Quietly here when you need it."; color: #83877d; font-size: 10px; vertical-alignment: center; }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: "Hide"; clicked => { root.hide-card(); } }
-            Button { text: "Quit"; clicked => { root.quit-app(); } }
+
+            // Compact Check-in Notification View ("Still with this?")
+            if !root.settings-open && root.check-in-mode && root.has-active-tasks : VerticalLayout {
+                spacing: 12px;
+                Text { text: "Still with this?"; color: #263b30; font-size: 23px; font-weight: 600; wrap: word-wrap; }
+
+                // Clickable focus card — click anywhere to expand into the Daily / All-time list
+                focus-card := FocusScope {
+                    accessible-role: button;
+                    accessible-label: root.check-in-task-title + ". Open task list.";
+                    accessible-action-default => { root.open-list(); }
+
+                    key-pressed(event) => {
+                        if !event.repeat && (event.text == Key.Return || event.text == " ") {
+                            root.open-list();
+                            return accept;
+                        }
+                        return reject;
+                    }
+
+                    Rectangle {
+                        border-radius: 8px;
+                        border-width: focus-card.has-focus ? 2px : 1px;
+                        border-color: focus-card.has-focus ? #244736 : #e5e4dc;
+                        background: card-touch.pressed ? #dcdbd2 : (card-touch.has-hover ? #e5e4dc : #eeede6);
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            Text {
+                                text: root.check-in-task-title;
+                                color: #333d36;
+                                font-size: 17px;
+                                wrap: word-wrap;
+                                max-height: 72px;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.check-in-hint;
+                                color: #72766d;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    card-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-list(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Action { horizontal-stretch: 1; label: "Still on it"; primary: true; clicked => { root.still-working(); } }
+                    Action { horizontal-stretch: 1; label: "Finished"; clicked => { root.finish-check-in(); } }
+                    Action { horizontal-stretch: 1; label: "Tasks"; clicked => { root.open-list(); } }
+                }
+                Text { text: root.timer-description; color: #72766d; font-size: 11px; wrap: word-wrap; }
+            }
+
+            // Full Daily + All-time To-Do List View
+            if !root.settings-open && (!root.check-in-mode || !root.has-active-tasks) : VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+
+                // Segmented switcher + All-time-only Clear done
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: #eeede6;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 3px;
+                            SegmentTab {
+                                horizontal-stretch: 1;
+                                label: root.daily-remaining > 0 ? ("Daily · " + root.daily-remaining) : "Daily";
+                                active: root.active-scope == TaskScope.daily;
+                                clicked => {
+                                    root.active-scope = TaskScope.daily;
+                                    root.scope-changed(TaskScope.daily);
+                                }
+                                switch-other => {
+                                    root.active-scope = TaskScope.all-time;
+                                    root.scope-changed(TaskScope.all-time);
+                                }
+                            }
+                            SegmentTab {
+                                horizontal-stretch: 1;
+                                label: root.all-time-remaining > 0 ? ("All-time · " + root.all-time-remaining) : "All-time";
+                                active: root.active-scope == TaskScope.all-time;
+                                clicked => {
+                                    root.active-scope = TaskScope.all-time;
+                                    root.scope-changed(TaskScope.all-time);
+                                }
+                                switch-other => {
+                                    root.active-scope = TaskScope.daily;
+                                    root.scope-changed(TaskScope.daily);
+                                }
+                            }
+                        }
+                    }
+                    if root.active-scope == TaskScope.all-time && root.has-completed-all-time : Button {
+                        text: "Clear done";
+                        clicked => { root.clear-completed-all-time(); }
+                    }
+                }
+
+                // Quick-add bar
+                HorizontalLayout {
+                    spacing: 8px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> root.draft;
+                        placeholder-text: root.active-scope == TaskScope.daily ? "Add a daily task…" : "Add an all-time task…";
+                        accepted => { root.add-task(root.active-scope, self.text); }
+                        edited => { root.draft-changed(self.text); }
+                    }
+                    Action {
+                        label: "Add";
+                        primary: true;
+                        width: 64px;
+                        height: 34px;
+                        clicked => { root.add-task(root.active-scope, root.draft); }
+                    }
+                }
+
+                // Scrollable task list
+                ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: as-needed;
+
+                    VerticalLayout {
+                        width: parent.visible-width;
+                        spacing: 4px;
+                        alignment: start;
+
+                        if root.active-scope == TaskScope.daily && root.daily-tasks.length == 0 : Rectangle {
+                            height: 110px;
+                            Text {
+                                text: "Nothing for today yet.\nDaily tasks reset each morning.";
+                                color: #72766d;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.active-scope == TaskScope.all-time && root.all-time-tasks.length == 0 : Rectangle {
+                            height: 110px;
+                            Text {
+                                text: "No all-time tasks yet.\nPark things here so your head stays clear.";
+                                color: #72766d;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.active-scope == TaskScope.daily : VerticalLayout {
+                            spacing: 2px;
+                            for task in root.daily-tasks : TaskRow {
+                                task: task;
+                                toggled => { root.toggle-task(task.id); }
+                                focused => { root.focus-task(task.id); }
+                                deleted => { root.delete-task(task.id); }
+                            }
+                        }
+
+                        if root.active-scope == TaskScope.all-time : VerticalLayout {
+                            spacing: 2px;
+                            for task in root.all-time-tasks : TaskRow {
+                                task: task;
+                                toggled => { root.toggle-task(task.id); }
+                                focused => { root.focus-task(task.id); }
+                                deleted => { root.delete-task(task.id); }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.has-active-tasks
+                        ? (root.active-scope == TaskScope.daily ? (root.timer-description + " · Daily resets each morning") : root.timer-description)
+                        : "All done for now. Add a task whenever you're ready.";
+                    color: #72766d;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
+            // Settings View (preserved verbatim)
+            if root.settings-open : VerticalLayout {
+                spacing: 10px;
+                Text { text: "Make it your rhythm"; color: #263b30; font-size: 22px; font-weight: 600; }
+                CheckBox { text: "Random reminder intervals"; checked <=> root.random-timing; }
+                if root.random-timing : VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Earliest (minutes)"; vertical-alignment: center; }
+                        SpinBox { minimum: 1; maximum: 1440; value <=> root.min-minutes; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Latest (minutes)"; vertical-alignment: center; }
+                        SpinBox { minimum: 1; maximum: 1440; value <=> root.max-minutes; }
+                    }
+                }
+                if !root.random-timing : HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Every"; vertical-alignment: center; }
+                    SpinBox { minimum: 1; maximum: 1440; value <=> root.fixed-minutes; }
+                    Text { text: "minutes"; vertical-alignment: center; }
+                }
+                CheckBox { text: "Serious mode"; checked <=> root.serious; }
+                Text { text: root.serious ? "Show over full-screen apps whenever possible.\nAlways wait while your device is locked." : "Normal mode waits until full-screen activity ends.\nAlways wait while your device is locked."; color: #72766d; font-size: 12px; wrap: word-wrap; }
+                CheckBox { text: "Start when I log in"; checked: root.startup-enabled; enabled: root.startup-available;
+                    toggled => { root.set-startup(self.checked); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "Reset window position"; clicked => { root.reset-position(); } }
+                    Button { text: "About"; clicked => { about.show(); } }
+                }
+                Text { text: root.integration; color: #72766d; font-size: 11px; wrap: word-wrap; }
+                Action { label: "Save settings"; primary: true; clicked => { root.save-settings(root.random-timing, root.min_minutes, root.max_minutes, root.fixed_minutes, root.serious); } }
+            }
+
+            if root.error != "" : Text { text: root.error; color: #9b4338; font-size: 12px; wrap: word-wrap; }
+
+            if root.settings-open || (root.check-in-mode && root.has-active-tasks) : Rectangle { vertical-stretch: 1; }
+
+            // Footer
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "Quietly here when you need it."; color: #83877d; font-size: 10px; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Hide"; clicked => { root.hide-card(); } }
+                Button { text: "Quit"; clicked => { root.quit-app(); } }
+            }
         }
     }
+
     about := PopupWindow {
-        x: 30px; y: 80px; width: 360px; height: 190px;
+        x: 30px; y: 80px; width: 360px; height: 200px;
         Rectangle {
-            background: #f7f6f0; border-width: 1px; border-color: #d6d9d1;
+            background: #f7f6f0; border-width: 1px; border-color: #d6d9d1; border-radius: 8px;
             VerticalLayout {
                 padding: 20px; spacing: 12px;
-                Text { text: "ADHD · 0.1.0"; color: #263b30; font-size: 18px; }
-                Text { text: "One thing at a time. Stored only on this device."; color: #72766d; wrap: word-wrap; }
+                Text { text: "ADHD · 0.2.0"; color: #263b30; font-size: 18px; font-weight: 600; }
+                Text { text: "Daily and all-time tasks, one quiet check-in at a time. Stored only on this device."; color: #72766d; font-size: 12px; wrap: word-wrap; }
                 AboutSlint {}
                 Button { text: "Close"; clicked => { about.close(); } }
             }
