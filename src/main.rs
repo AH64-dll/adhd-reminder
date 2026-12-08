@@ -4,13 +4,16 @@ mod platform;
 mod startup;
 
 use adhd::{
-    core::{may_remind, Desktop, Phase, Settings, State},
+    core::{
+        may_remind, system_local_date_ymd, Desktop, Phase, Settings, State, TaskScope as CoreScope,
+        MAX_TASK_TEXT_CHARS,
+    },
     ipc,
     storage::Store,
 };
 use slint::{
     winit_030::{winit, WinitWindowAccessor},
-    ComponentHandle, Timer, TimerMode,
+    ComponentHandle, ModelRc, Timer, TimerMode, VecModel,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -31,6 +34,13 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
             f(app);
         }
     });
+}
+
+fn to_core_scope(scope: TaskScope) -> CoreScope {
+    match scope {
+        TaskScope::Daily => CoreScope::Daily,
+        TaskScope::AllTime => CoreScope::AllTime,
+    }
 }
 
 #[derive(Default)]
@@ -64,7 +74,7 @@ fn arguments() -> Result<Args, String> {
                 )
             }
             "--help" | "-h" => {
-                println!("ADHD — a quiet reminder of your current goal\n\nADHD               Open or restore the app\nADHD --status      Print running status\nADHD --hide        Hide without quitting\nADHD --check-now   Bring the current check-in forward\nADHD --quit        Quit until the next login\n\nTesting: --data-dir PATH --test-interval-seconds N --run");
+                println!("ADHD — a quiet daily and all-time task reminder\n\nADHD               Open or restore the app\nADHD --status      Print running status\nADHD --hide        Hide without quitting\nADHD --check-now   Bring the current check-in forward\nADHD --quit        Quit until the next login\n\nTesting: --data-dir PATH --test-interval-seconds N --run");
                 std::process::exit(0);
             }
             _ => return Err(format!("Unknown option: {arg}")),
@@ -205,7 +215,7 @@ fn supervise(store: &Store, test_interval: Option<i64>) -> Result<(), Box<dyn st
             "App exited unexpectedly; recovery attempt {failures}."
         ));
         if failures >= 5 {
-            platform::notify("ADHD needs attention", "Repeated startup failures. Your saved goal is safe. Open ADHD to retry; diagnostic.log contains recovery details.");
+            platform::notify("ADHD needs attention", "Repeated startup failures. Your saved tasks are safe. Open ADHD to retry; diagnostic.log contains recovery details.");
             std::thread::sleep(Duration::from_secs(1));
             return Ok(());
         }
@@ -218,7 +228,6 @@ struct App {
     state: RefCell<State>,
     store: Store,
     timer: Timer,
-    preview: Timer,
     draft_save: Timer,
     desktop: Arc<Mutex<Desktop>>,
     visible: Cell<bool>,
@@ -248,19 +257,81 @@ impl App {
         }
     }
 
+    fn desired_height(&self) -> f32 {
+        if self.ui.get_settings_open() {
+            560.0
+        } else if self.ui.get_check_in_mode() && self.ui.get_has_active_tasks() {
+            340.0
+        } else {
+            460.0
+        }
+    }
+
+    fn sync_window_size(&self) {
+        let height = self.desired_height();
+        Timer::single_shot(Duration::from_millis(40), move || {
+            with_app(|a| {
+                a.ui.window()
+                    .set_size(slint::LogicalSize::new(420.0, height));
+                a.position(false);
+            })
+        });
+    }
+
+    fn build_scope_model(state: &State, scope: CoreScope) -> ModelRc<TaskItem> {
+        let active_check_in_id = state.check_in_task().map(|t| t.id);
+        let mut items: Vec<_> = state.tasks.iter().filter(|t| t.scope == scope).collect();
+        // Keep undone tasks above completed tasks while preserving insertion order within each group.
+        items.sort_by_key(|t| (t.done, t.id));
+        let model: Vec<TaskItem> = items
+            .into_iter()
+            .map(|t| TaskItem {
+                id: t.id.to_string().into(),
+                title: t.text.as_str().into(),
+                completed: t.done,
+                focused: state.focused_task_id == Some(t.id)
+                    || (state.focused_task_id.is_none() && active_check_in_id == Some(t.id)),
+            })
+            .collect();
+        ModelRc::new(VecModel::from(model))
+    }
+
     fn refresh(&self) {
         let s = self.state.borrow();
-        self.ui.set_active_goal(s.goal.is_some());
+        let has_active = s.has_active_tasks();
+        self.ui.set_has_active_tasks(has_active);
+        if !has_active && self.ui.get_check_in_mode() {
+            self.ui.set_check_in_mode(false);
+        }
+
+        if let Some(task) = s.check_in_task() {
+            self.ui.set_check_in_task_title(task.text.as_str().into());
+            let scope_label = match task.scope {
+                CoreScope::Daily => "Daily",
+                CoreScope::AllTime => "All-time",
+            };
+            let others = s.active_count().saturating_sub(1);
+            let hint = match others {
+                0 => format!("{scope_label} · Click to open your list"),
+                1 => format!("{scope_label} · 1 other task left — click to open list"),
+                n => format!("{scope_label} · {n} other tasks left — click to open list"),
+            };
+            self.ui.set_check_in_hint(hint.into());
+        } else {
+            self.ui.set_check_in_task_title("".into());
+            self.ui.set_check_in_hint("".into());
+        }
+
         self.ui
-            .set_goal(s.goal.as_deref().unwrap_or_default().into());
-        self.ui.set_prompt(
-            match s.phase {
-                Phase::Entry(p) => p.text(),
-                _ => "Still with this?",
-            }
-            .into(),
-        );
-        self.ui.set_draft(s.draft.as_str().into());
+            .set_daily_tasks(Self::build_scope_model(&s, CoreScope::Daily));
+        self.ui
+            .set_all_time_tasks(Self::build_scope_model(&s, CoreScope::AllTime));
+        self.ui
+            .set_daily_remaining(s.remaining_count(CoreScope::Daily) as i32);
+        self.ui
+            .set_all_time_remaining(s.remaining_count(CoreScope::AllTime) as i32);
+        self.ui
+            .set_has_completed_all_time(s.completed_count(CoreScope::AllTime) > 0);
         self.ui.set_timer_description(
             if s.settings.random {
                 format!(
@@ -295,16 +366,22 @@ impl App {
                 );
                 return;
             }
+            let height = self.desired_height();
             Timer::single_shot(Duration::from_millis(40), move || {
                 with_app(|a| {
+                    a.ui.window()
+                        .set_size(slint::LogicalSize::new(420.0, height));
                     a.position(false);
                     if manual {
                         a.focus();
                     }
                 })
             });
-        } else if manual {
-            self.focus();
+        } else {
+            self.sync_window_size();
+            if manual {
+                self.focus();
+            }
         }
     }
 
@@ -313,7 +390,6 @@ impl App {
     }
 
     fn conceal(&self) {
-        self.preview.stop();
         if self.visible.replace(false) {
             self.remember_position();
             // Keep the native window alive so its no-focus mapping hints survive every reminder.
@@ -374,23 +450,116 @@ impl App {
         });
     }
 
-    fn start_goal(&self, text: String) {
+    fn add_task(&self, scope: TaskScope, text: String) {
         self.ui.set_error("".into());
+        self.automatic.set(false);
+        self.draft_save.stop();
         let interval = self.interval();
-        let result = self.state.borrow_mut().start(&text, ipc::now(), interval);
+        let result =
+            self.state
+                .borrow_mut()
+                .add_task(to_core_scope(scope), &text, ipc::now(), interval);
         if let Err(error) = result {
             self.ui.set_error(error.into());
             return;
         }
+        self.ui.set_draft("".into());
         self.refresh();
-        let saved = self.save();
-        if saved {
-            self.preview
-                .start(TimerMode::SingleShot, Duration::from_secs(5), || {
-                    with_app(|a| a.conceal())
-                });
-        }
+        self.save();
         self.arm();
+    }
+
+    fn toggle_task(&self, id_str: String) {
+        let Ok(id) = id_str.parse::<u64>() else {
+            return;
+        };
+        self.ui.set_error("".into());
+        self.automatic.set(false);
+        let interval = self.interval();
+        if self
+            .state
+            .borrow_mut()
+            .toggle_task(id, ipc::now(), interval)
+        {
+            self.refresh();
+            self.save();
+            self.arm();
+        }
+    }
+
+    fn delete_task(&self, id_str: String) {
+        let Ok(id) = id_str.parse::<u64>() else {
+            return;
+        };
+        self.ui.set_error("".into());
+        self.automatic.set(false);
+        let interval = self.interval();
+        if self
+            .state
+            .borrow_mut()
+            .delete_task(id, ipc::now(), interval)
+        {
+            self.refresh();
+            self.save();
+            self.arm();
+        }
+    }
+
+    fn focus_task(&self, id_str: String) {
+        let Ok(id) = id_str.parse::<u64>() else {
+            return;
+        };
+        self.ui.set_error("".into());
+        self.automatic.set(false);
+        if self.state.borrow_mut().toggle_focus(id) {
+            self.refresh();
+            self.save();
+        }
+    }
+
+    fn clear_completed_all_time(&self) {
+        self.ui.set_error("".into());
+        self.automatic.set(false);
+        if self.state.borrow_mut().clear_completed_all_time() {
+            self.refresh();
+            self.save();
+        }
+    }
+
+    fn open_list(&self) {
+        self.automatic.set(false);
+        self.ui.set_check_in_mode(false);
+        // Switch the active tab to match the check-in task's scope if one exists.
+        if let Some(task) = self.state.borrow().check_in_task() {
+            self.ui.set_active_scope(match task.scope {
+                CoreScope::Daily => TaskScope::Daily,
+                CoreScope::AllTime => TaskScope::AllTime,
+            });
+        }
+        self.refresh();
+        self.sync_window_size();
+        self.focus();
+    }
+
+    fn finish_check_in(&self) {
+        self.ui.set_error("".into());
+        self.automatic.set(false);
+        self.draft_save.stop();
+        let interval = self.interval();
+        self.state
+            .borrow_mut()
+            .complete_check_in_task(ipc::now(), interval);
+        self.ui.set_check_in_mode(false);
+        if let Some(next_task) = self.state.borrow().check_in_task() {
+            self.ui.set_active_scope(match next_task.scope {
+                CoreScope::Daily => TaskScope::Daily,
+                CoreScope::AllTime => TaskScope::AllTime,
+            });
+        }
+        self.refresh();
+        self.save();
+        self.arm();
+        self.sync_window_size();
     }
 
     fn hide_and_reset(&self) {
@@ -407,18 +576,6 @@ impl App {
         self.arm();
     }
 
-    fn finish(&self, canceled: bool) {
-        self.entry_pending.set(true);
-        self.preview.stop();
-        self.draft_save.stop();
-        self.state.borrow_mut().complete(canceled);
-        self.ui.set_error("".into());
-        self.save();
-        self.refresh();
-        self.arm();
-        self.automatic.set(false);
-    }
-
     fn arm(&self) {
         let seconds = match self.state.borrow().phase {
             Phase::Waiting { due } => (due - ipc::now()).clamp(1, 30) as u64,
@@ -432,48 +589,56 @@ impl App {
 
     fn tick(&self) {
         let now = ipc::now();
+        let today = system_local_date_ymd();
         let (previous, instant) = self.last_clock.replace((now, Instant::now()));
+        let interval = self.interval();
+        let is_visible = self.visible.get();
         let mut s = self.state.borrow_mut();
         let old_phase = s.phase.clone();
         s.reconcile_clock(previous, now, instant.elapsed().as_secs() as i64);
-        s.due(now);
-        let changed = s.phase != old_phase;
-        let pending = matches!(s.phase, Phase::Pending | Phase::Entry(_));
+        let daily_changed = s.apply_daily_reset(&today, now, interval);
+        // Only fire Waiting -> Pending when hidden so an open list never flips behind the user.
+        if !is_visible {
+            s.due(now);
+        }
+        let changed = daily_changed || s.phase != old_phase;
+        let is_pending = matches!(s.phase, Phase::Pending);
+        let is_idle = matches!(s.phase, Phase::Idle(_));
+        let has_active = s.has_active_tasks();
         let desktop = self.desktop.lock().map(|d| d.clone()).unwrap_or_default();
         let may_show = may_remind(&s.settings, &desktop);
         drop(s);
         if changed {
-            if matches!(self.state.borrow().phase, Phase::Pending) {
-                self.preview.stop();
-            }
             self.save();
+            self.refresh();
+            if daily_changed && is_visible {
+                self.sync_window_size();
+            }
         }
         self.ui.set_integration(desktop.description.as_str().into());
         if self.had_integration.replace(desktop.reliable_fullscreen) && !desktop.reliable_fullscreen
         {
-            platform::notify("ADHD desktop helper disconnected", "Your goal is still saved. Full-screen detection is limited until the helper reconnects. You can always reopen ADHD.");
+            platform::notify("ADHD desktop helper disconnected", "Your tasks are still saved. Full-screen detection is limited until the helper reconnects. You can always reopen ADHD.");
         }
         if self.visible.get() && self.automatic.get() && !may_show {
             self.conceal();
         }
-        if pending && !self.visible.get() && may_show {
-            // Hidden entry prompts are reopened only on explicit launch, not every desktop event.
-            if matches!(self.state.borrow().phase, Phase::Pending) || self.entry_pending.get() {
-                self.refresh();
-                self.show(false);
-                if self.state.borrow().goal.is_some()
-                    && !desktop.reliable_fullscreen
-                    && !self.warned_integration.replace(true)
-                {
-                    platform::notify("Your goal reminder is ready", "Open ADHD to check in. Full-screen detection is limited until your desktop helper is connected.");
-                }
+        if (is_pending || (is_idle && self.entry_pending.get())) && !self.visible.get() && may_show
+        {
+            // Scheduled check-ins open as the compact "Still with this?" card;
+            // empty-list startup opens directly into the task list.
+            self.ui.set_check_in_mode(is_pending && has_active);
+            self.refresh();
+            self.show(false);
+            if has_active && !desktop.reliable_fullscreen && !self.warned_integration.replace(true)
+            {
+                platform::notify("Your ADHD reminder is ready", "Open ADHD to check in. Full-screen detection is limited until your desktop helper is connected.");
             }
         }
         self.arm();
     }
 
     fn settings(&self) {
-        self.preview.stop();
         self.automatic.set(false);
         let opening = !self.ui.get_settings_open();
         self.ui.set_settings_open(opening);
@@ -487,20 +652,7 @@ impl App {
             self.ui.set_startup_available(self.startup.available());
             self.ui.set_startup_enabled(self.startup.enabled());
         }
-        // Let Slint apply the new minimum size before requesting a smaller native window.
-        Timer::single_shot(Duration::from_millis(40), || {
-            with_app(|a| {
-                a.ui.window().set_size(slint::LogicalSize::new(
-                    420.0,
-                    if a.ui.get_settings_open() {
-                        560.0
-                    } else {
-                        380.0
-                    },
-                ));
-                a.position(false);
-            })
-        });
+        self.sync_window_size();
     }
 
     fn save_settings(&self, settings: Settings) {
@@ -523,13 +675,61 @@ impl App {
 
     fn command(&self, command: &str) -> String {
         match command {
-            "show" => { self.preview.stop(); self.refresh(); self.show(true); "ok".into() }
-            "hide" => { self.hide_and_reset(); "ok".into() }
-            "quit" => { self.quit(); "ok".into() }
-            "check-now" => { if self.state.borrow().goal.is_some() { self.state.borrow_mut().phase = Phase::Pending; self.save(); self.tick(); } "ok".into() }
-            "status" => serde_json::json!({ "pid": std::process::id(), "visible": self.visible.get(), "phase": self.state.borrow().phase,
-                "serious": self.state.borrow().settings.serious, "has_goal": self.state.borrow().goal.is_some(),
-                "integration": self.ui.get_integration().as_str() }).to_string(),
+            "show" => {
+                self.ui.set_check_in_mode(false);
+                self.refresh();
+                self.show(true);
+                "ok".into()
+            }
+            "hide" => {
+                self.hide_and_reset();
+                "ok".into()
+            }
+            "quit" => {
+                self.quit();
+                "ok".into()
+            }
+            "check-now" => {
+                if self.state.borrow().has_active_tasks() {
+                    self.state.borrow_mut().phase = Phase::Pending;
+                    self.ui.set_check_in_mode(true);
+                    self.save();
+                    self.refresh();
+                    self.tick();
+                } else {
+                    self.ui.set_check_in_mode(false);
+                    self.refresh();
+                    self.show(true);
+                }
+                "ok".into()
+            }
+            "status" => {
+                let s = self.state.borrow();
+                let check_in = s.check_in_task();
+                serde_json::json!({
+                    "version": s.version,
+                    "pid": std::process::id(),
+                    "visible": self.visible.get(),
+                    "phase": s.phase,
+                    "serious": s.settings.serious,
+                    "has_goal": s.has_active_tasks(),
+                    "goal": check_in.map(|t| t.text.as_str()),
+                    "focused_task": check_in.map(|t| serde_json::json!({
+                        "id": t.id,
+                        "text": t.text,
+                        "scope": t.scope,
+                    })),
+                    "counts": {
+                        "daily_active": s.remaining_count(CoreScope::Daily),
+                        "daily_done": s.completed_count(CoreScope::Daily),
+                        "all_time_active": s.remaining_count(CoreScope::AllTime),
+                        "all_time_done": s.completed_count(CoreScope::AllTime),
+                    },
+                    "last_daily_reset": s.last_daily_reset,
+                    "integration": self.ui.get_integration().as_str(),
+                })
+                .to_string()
+            }
             _ => "error: unknown command".into(),
         }
     }
@@ -556,7 +756,7 @@ fn run(store: Store, test_interval: Option<i64>) -> Result<(), Box<dyn std::erro
     };
     let panic_store = store.clone();
     std::panic::set_hook(Box::new(move |_| {
-        panic_store.log("Unexpected panic; supervisor will recover the saved goal.");
+        panic_store.log("Unexpected panic; supervisor will recover the saved tasks.");
     }));
 
     #[allow(unused_mut)]
@@ -588,7 +788,12 @@ fn run(store: Store, test_interval: Option<i64>) -> Result<(), Box<dyn std::erro
         .select()?;
     let ui = Reminder::new()?;
     let (mut state, warning) = store.load();
-    state.restore();
+    let now = ipc::now();
+    let today = system_local_date_ymd();
+    let initial_interval = test_interval.unwrap_or_else(|| state.settings.interval_seconds());
+    state.apply_daily_reset(&today, now, initial_interval);
+    state.restore(now);
+    let initial_draft = state.draft.clone();
     let desktop = platform::watch(|_| {
         let _ = slint::invoke_from_event_loop(|| with_app(|a| a.tick()));
     });
@@ -597,7 +802,6 @@ fn run(store: Store, test_interval: Option<i64>) -> Result<(), Box<dyn std::erro
         state: RefCell::new(state),
         store,
         timer: Timer::default(),
-        preview: Timer::default(),
         draft_save: Timer::default(),
         desktop,
         visible: Cell::new(false),
@@ -610,11 +814,22 @@ fn run(store: Store, test_interval: Option<i64>) -> Result<(), Box<dyn std::erro
         startup: startup::Startup::new(),
     });
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
+    app.ui.set_draft(initial_draft.as_str().into());
     app.ui
-        .on_start_goal(|text| with_app(|a| a.start_goal(text.to_string())));
+        .on_add_task(|scope, text| with_app(|a| a.add_task(scope, text.to_string())));
+    app.ui
+        .on_toggle_task(|id| with_app(|a| a.toggle_task(id.to_string())));
+    app.ui
+        .on_delete_task(|id| with_app(|a| a.delete_task(id.to_string())));
+    app.ui
+        .on_focus_task(|id| with_app(|a| a.focus_task(id.to_string())));
+    app.ui
+        .on_clear_completed_all_time(|| with_app(|a| a.clear_completed_all_time()));
+    app.ui.on_scope_changed(|_| with_app(|a| a.refresh()));
+    app.ui.on_open_list(|| with_app(|a| a.open_list()));
     app.ui.on_still_working(|| with_app(|a| a.hide_and_reset()));
-    app.ui.on_finish_goal(|| with_app(|a| a.finish(false)));
-    app.ui.on_cancel_goal(|| with_app(|a| a.finish(true)));
+    app.ui
+        .on_finish_check_in(|| with_app(|a| a.finish_check_in()));
     app.ui.on_hide_card(|| with_app(|a| a.hide_and_reset()));
     app.ui.on_quit_app(|| with_app(|a| a.quit()));
     app.ui.on_open_settings(|| with_app(|a| a.settings()));
@@ -638,7 +853,7 @@ fn run(store: Store, test_interval: Option<i64>) -> Result<(), Box<dyn std::erro
     });
     app.ui.on_draft_changed(|text| {
         with_app(|a| {
-            a.state.borrow_mut().draft = text.chars().take(500).collect();
+            a.state.borrow_mut().draft = text.chars().take(MAX_TASK_TEXT_CHARS).collect();
             a.draft_save
                 .start(TimerMode::SingleShot, Duration::from_millis(500), || {
                     with_app(|a| {

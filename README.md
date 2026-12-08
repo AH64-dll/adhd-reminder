@@ -1,20 +1,22 @@
 # ADHD — one thing at a time
 
-A small Rust desktop app that keeps your current goal nearby without constant notifications.
+A small Rust desktop app that turns your **Daily** and **All-time** tasks into quiet, periodic check-ins without constant notifications.
 
 [Download the Linux or Windows release](https://github.com/AH64-dll/adhd-reminder/releases/latest). Each bundle includes its installer and instructions.
 
-Run `ADHD` or open **ADHD** in your application launcher. Enter one goal. The card stays for five seconds, then hides. By default a check-in appears after a fresh random interval of 20–30 minutes and stays until you answer.
+Run `ADHD` or open **ADHD** in your application launcher to manage your **Daily** and **All-time** tasks. Completed **Daily** tasks reset automatically at the start of each new local day; **All-time** tasks stay checked until you clear or delete them. Pin any task (`●`) to keep it as your active check-in focus, or let ADHD pick the next undone task automatically.
+
+By default, a compact **Still with this?** check-in card appears after a fresh random interval of 20–30 minutes and stays until you answer:
 
 - **Still on it** hides the card and starts a fresh interval.
-- **Finished** asks what you will do now.
-- **Canceled** asks what you will do instead.
-- **Hide** or the window close button hides the card and schedules the next check-in. A hidden next-goal prompt waits until you reopen ADHD.
+- **Finished** checks off the active task and opens your list so you can pick the next one.
+- **Click the task card** (or **Tasks**) to expand the full **Daily / All-time** list without having the whole list pop up unexpectedly.
+- **Hide** or the window close button hides the card and schedules the next check-in.
 - **Quit** stops ADHD for this session. It returns at the next login unless you turn off **Start when I log in**.
 - Settings supports a fixed interval or custom random range (1–1440 whole minutes).
 - **Normal mode** waits for full-screen activity to end. **Serious mode** tries to show above it. Both defer reminders while locked.
 
-Goals and drafts remain on your device. No account, analytics, network service, or task history is used. The app listens only on an authenticated loopback socket for its own launcher.
+Tasks and drafts remain on your device (existing v1 `state.json` goals migrate automatically). No account, analytics, or network service is used. The app listens only on an authenticated loopback socket for its own launcher.
 
 ## Install
 
